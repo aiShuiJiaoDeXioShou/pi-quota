@@ -55,30 +55,39 @@ function rateWindow(data: Record<string, unknown>): UsageLimit {
     resetAt: timestamp(data.reset_at), amounts: limits };
 }
 
-function subscriptionWindows(data: Record<string, unknown>): UsageLimit[] {
+function subscriptionWindows(data: Record<string, unknown>, now: number): UsageLimit[] {
   const specs = [
     ['daily', '1d', 'daily_usage_usd', 'daily_limit_usd', 86400],
     ['weekly', '1w', 'weekly_usage_usd', 'weekly_limit_usd', 604800],
     ['monthly', '30d', 'monthly_usage_usd', 'monthly_limit_usd', 2592000],
   ] as const;
-  return specs.flatMap(([id, label, usedKey, limitKey, durationSeconds]) => {
+  return specs.flatMap<UsageLimit>(([id, label, usedKey, limitKey, durationSeconds]) => {
     if (data[limitKey] == null) return []; // Upstream sends null for an unconfigured cap.
     const limit = numeric(data[limitKey]);
     if (limit === null || limit < 0) throw new QuotaError('schema');
     if (limit === 0) return []; // No cap for this period; no percentage can be computed.
-    const used = numeric(data[usedKey]);
+    let used = numeric(data[usedKey]);
     if (used === null || used < 0) throw new QuotaError('schema');
-    const amounts: LimitAmounts = { unit: 'USD', limit, used, remaining: Math.max(0, limit - used) };
-    // Sub2API's WeeklyResetTime is the reported weekly anchor plus seven days.
-    // The usage endpoint exposes no daily/monthly anchor or server timezone.
+    // /usage can retain counters from an expired window. Without the daily
+    // anchor/timezone we cannot tell which day this counter belongs to.
+    if (id === 'daily') return [{ id, label, durationSeconds, remainingPercent: null, resetAt: null }];
     const start = id === 'weekly' ? timestamp(data.weekly_window_start) : null;
-    const resetAt = start === null ? null : start + durationSeconds * 1000;
+    let resetAt = start === null ? null : start + durationSeconds * 1000;
+    const expiresAt = timestamp(data.expires_at);
+    // Match Sub2API's expired-window display normalization, but only while the
+    // plan is active and another weekly period exists before expiry. The next
+    // window anchor is not supplied, so do not invent a new reset deadline.
+    if (resetAt !== null && resetAt <= now && expiresAt !== null && now < expiresAt) {
+      used = 0;
+      resetAt = null;
+    }
+    const amounts: LimitAmounts = { unit: 'USD', limit, used, remaining: Math.max(0, limit - used) };
     return [{ id, label, durationSeconds, remainingPercent: percentFromAmounts(amounts.remaining, limit),
       resetAt, amounts }];
   });
 }
 
-export function parseSub2ApiUsage(payload: unknown): Omit<QuotaSnapshot, 'fetchedAt'> {
+export function parseSub2ApiUsage(payload: unknown, now = Date.now()): Omit<QuotaSnapshot, 'fetchedAt'> {
   const body = object(payload);
   if (body.isValid !== true || (body.mode !== 'quota_limited' && body.mode !== 'unrestricted')) {
     throw new QuotaError('schema');
@@ -101,7 +110,7 @@ export function parseSub2ApiUsage(payload: unknown): Omit<QuotaSnapshot, 'fetche
       rates.forEach(entry => limits.push(rateWindow(object(entry))));
     }
   } else if (body.subscription !== undefined) {
-    limits.push(...subscriptionWindows(object(body.subscription)));
+    limits.push(...subscriptionWindows(object(body.subscription), now));
   } else if (body.remaining !== undefined || body.balance !== undefined) {
     const remaining = numeric(body.remaining ?? body.balance);
     if (remaining === null) throw new QuotaError('schema');
@@ -122,7 +131,8 @@ export function createSub2ApiAdapter(provider: string): QuotaAdapter {
       if (!auth) throw new QuotaError('auth');
       const payload = await context.getJson(sub2ApiUsageUrl(auth.baseUrl),
         { Authorization: `Bearer ${bearer(auth)}` }, context.signal);
-      return { ...parseSub2ApiUsage(payload), fetchedAt: context.now() };
+      const now = context.now();
+      return { ...parseSub2ApiUsage(payload, now), fetchedAt: now };
     },
   };
 }
