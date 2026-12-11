@@ -3,6 +3,8 @@
 export * from './types.ts';
 export { AdapterRegistry, validateSnapshot } from './registry.ts';
 export { QuotaController } from './controller.ts';
+export { createFileStore, createMemoryStore, parseStoreEntry, storeKey } from './store.ts';
+export type { SnapshotStore, StoreEntry } from './store.ts';
 export { createJsonClient, createPostJsonClient, officialAuth, bearer, header } from './http.ts';
 export { createAliasAdapter, createDanglingAliasAdapter } from './alias.ts';
 export { createExecAdapter, validateExecOptions } from './exec.ts';
@@ -18,6 +20,6 @@ export { createYesCodeAdapter, validateYesCodeOptions, YESCODE_ORIGIN } from './
 export type { YesCodeOptions } from './yescode.ts';
 export {
   composeQuotaRegistry, loadQuotaAdaptersFromSettings, loadQuotaAliasesFromSettings,
-  loadQuotaFooterWindows, parseQuotaConfig, QuotaConfigError,
+  loadQuotaFooterWindows, loadQuotaRefresh, parseQuotaConfig, QuotaConfigError,
 } from './settings.ts';
-export type { ComposedQuota, FooterWindows, ProviderQuotaConfig, QuotaConfig } from './settings.ts';
+export type { ComposedQuota, FooterWindows, ProviderQuotaConfig, QuotaConfig, RefreshConfig } from './settings.ts';

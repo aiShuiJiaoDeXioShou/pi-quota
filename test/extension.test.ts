@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { createQuotaExtension, SPINNER_INTERVAL_MS } from '../src/extension.ts';
+import type { QuotaExtensionOptions } from '../src/extension.ts';
 import type { FooterWindows } from '../src/bar/quota.ts';
 import { USAGE_ENTRY, usageCardComponent } from '../src/bar/card.ts';
 import type { UsageCard } from '../src/bar/card.ts';
@@ -11,7 +12,8 @@ import type { QuotaAdapter } from '../src/query/types.ts';
 
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
-function harness(mode = 'tui', adapters: QuotaAdapter[] = [], footerWindows?: FooterWindows, aliases?: Record<string, string>) {
+function harness(mode = 'tui', adapters: QuotaAdapter[] = [], footerWindows?: FooterWindows, aliases?: Record<string, string>,
+  extra: Partial<QuotaExtensionOptions> = {}) {
   const handlers = new Map<string, Handler>();
   const commands = new Map<string, { handler: (args: string, ctx: ExtensionContext) => Promise<void> }>();
   const statuses: (string | undefined)[] = [];
@@ -49,7 +51,7 @@ function harness(mode = 'tui', adapters: QuotaAdapter[] = [], footerWindows?: Fo
       getAll: () => ctx.model ? [ctx.model] : [],
     }, ui,
   } as unknown as ExtensionContext;
-  createQuotaExtension({ adapters, footerWindows, aliases })(pi);
+  createQuotaExtension({ adapters, footerWindows, aliases, ...extra })(pi);
   return {
     ctx, ui, statuses, commands, emitted, entries, renderers, widgets,
     requests: () => requests,
@@ -112,6 +114,24 @@ test('model select hides unsupported quota immediately; turn end is throttled', 
   assert.equal(h.requests(), 1);
   h.emit('model_select', { model: { provider: 'not-supported' } });
   assert.equal(h.statuses.at(-1), undefined);
+});
+
+test('idle sessions stop background queries; the next turn resumes them', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const h = harness('tui', [], undefined, undefined, { intervalMs: 60000, idleAfterMs: 120000 });
+  t.after(h.cleanup);
+  h.emit('session_start');
+  await tick();
+  assert.equal(h.requests(), 1);
+  t.mock.timers.tick(60000); // still active: the interval elapses and the timer queries
+  await tick();
+  assert.equal(h.requests(), 2);
+  t.mock.timers.tick(10 * 60000); // idle from 120s on: no more background queries
+  await tick();
+  assert.equal(h.requests(), 2);
+  h.emit('turn_end');
+  await tick();
+  assert.equal(h.requests(), 3);
 });
 
 test('an explicit adapter overrides a matching built-in provider', async t => {

@@ -95,8 +95,10 @@ extension.ts：只负责接线 + 记录"最后活动时间"给空闲判断
 
 完成后本机切换：`settings.json` 的 packages 改成指向本地 fork，删除 `~/.pi/agent/extensions/quota-slow.ts`。
 
-## 6. 待定
+## 6. 状态
 
-1. 默认值：保持上游兼容（60s、不暂停），还是 fork 里直接默认 300s + 15 分钟空闲暂停？
-2. 目标：以后提 PR 回上游，还是 fork 自己维护？（影响 M4 做不做、改动可以多激进）
-3. 上游仓库没有 LICENSE：自己用、在 GitHub 上 fork 都没问题，但发布到 npm 前应先征得作者同意。
+- M1–M3 已实现（`src/query/settings.ts`、`src/query/store.ts`、`src/query/controller.ts`、`src/extension.ts`、`src/index.ts`），测试见 `test/refresh.test.ts` 和 `test/extension.test.ts` 中的 idle 用例。
+- 默认值保持上游行为（60s、不暂停），本机通过 settings 设为 300s + 15 分钟空闲。共享缓存始终开启：它只减少请求，不改变显示。
+- `providers` 仍然必填（与上游一致），只配 refresh 时写 `"providers": {}`。
+- M4（拆分 extension.ts）暂不做：现有改动只多了几行，拆分收益小。
+- 上游没有 LICENSE：发布到 npm 前先征得作者同意。

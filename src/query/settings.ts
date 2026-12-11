@@ -20,7 +20,13 @@ export type ProviderQuotaConfig =
   | { adapter: 'exec'; command: string[]; label: string }
   | { adapter: 'alias'; of: string }
   | { adapter: 'deepseek' | 'sub2api' | 'opencode-go' };
-export interface QuotaConfig { providers: Record<string, ProviderQuotaConfig>; footerWindows?: FooterWindows }
+// Background refresh policy. Absent fields keep upstream behavior: 60s, never pause.
+export interface RefreshConfig {
+  intervalMs?: number;
+  idleAfterMs?: number; // 0 = never pause background queries
+  providerIntervalMs?: Record<string, number>;
+}
+export interface QuotaConfig { providers: Record<string, ProviderQuotaConfig>; footerWindows?: FooterWindows; refresh?: RefreshConfig }
 
 const DASHBOARD_KEYS = ['dashboardAccessToken', 'dashboardUserId'] as const;
 
@@ -38,6 +44,42 @@ function parseDashboardOptions(item: Record<string, unknown>): Pick<NewApiOption
   return result;
 }
 
+const MIN_INTERVAL_SECONDS = 30; // Polling faster than this only earns rate limits.
+const MAX_SECONDS = 86400;
+
+function intervalSeconds(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)
+    || value < MIN_INTERVAL_SECONDS || value > MAX_SECONDS) throw new QuotaConfigError();
+  return value * 1000;
+}
+
+function parseRefresh(value: unknown): RefreshConfig {
+  if (!record(value) || Object.keys(value).some(key => !['intervalSeconds', 'idleAfterMinutes', 'providers'].includes(key))) {
+    throw new QuotaConfigError();
+  }
+  const refresh: RefreshConfig = {};
+  if (value.intervalSeconds !== undefined) refresh.intervalMs = intervalSeconds(value.intervalSeconds);
+  if (value.idleAfterMinutes !== undefined) {
+    const minutes = value.idleAfterMinutes;
+    if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0 || minutes * 60 > MAX_SECONDS) {
+      throw new QuotaConfigError();
+    }
+    refresh.idleAfterMs = minutes * 60000;
+  }
+  if (value.providers !== undefined) {
+    if (!record(value.providers) || Object.keys(value.providers).length > 64) throw new QuotaConfigError();
+    const intervals: Record<string, number> = Object.create(null);
+    for (const [provider, item] of Object.entries(value.providers)) {
+      // Built-in IDs are allowed here: a refresh policy rebinds no credential.
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(provider) || !record(item)
+        || Object.keys(item).some(key => key !== 'intervalSeconds')) throw new QuotaConfigError();
+      intervals[provider] = intervalSeconds(item.intervalSeconds);
+    }
+    refresh.providerIntervalMs = intervals;
+  }
+  return refresh;
+}
+
 function parseFooterWindows(value: unknown): FooterWindows {
   if (value === 'all') return value;
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1) return value;
@@ -47,7 +89,7 @@ function parseFooterWindows(value: unknown): FooterWindows {
 export class QuotaConfigError extends Error {
   constructor() {
     // Settings may accidentally contain secrets. Never echo content/values.
-    super('Invalid settings.json quotaUsage. Use providers with adapter "new-api", "deepseek", "sub2api", "opencode-go", "yescode", "exec" or "alias", and optionally footerWindows as a positive integer or "all".');
+    super('Invalid settings.json quotaUsage. Use providers with adapter "new-api", "deepseek", "sub2api", "opencode-go", "yescode", "exec" or "alias", optionally footerWindows as a positive integer or "all", and optionally refresh { intervalSeconds >= 30, idleAfterMinutes >= 0, providers: { id: { intervalSeconds } } }.');
   }
 }
 
@@ -56,7 +98,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 export function parseQuotaConfig(value: unknown): QuotaConfig {
-  if (!record(value) || Object.keys(value).some(key => key !== 'providers' && key !== 'footerWindows')
+  if (!record(value) || Object.keys(value).some(key => !['providers', 'footerWindows', 'refresh'].includes(key))
     || !record(value.providers) || Object.keys(value.providers).length > 64) throw new QuotaConfigError();
   const providers: Record<string, ProviderQuotaConfig> = Object.create(null);
   for (const [provider, item] of Object.entries(value.providers)) {
@@ -107,7 +149,13 @@ export function parseQuotaConfig(value: unknown): QuotaConfig {
   }
   const config: QuotaConfig = { providers };
   if (value.footerWindows !== undefined) config.footerWindows = parseFooterWindows(value.footerWindows);
+  if (value.refresh !== undefined) config.refresh = parseRefresh(value.refresh);
   return config;
+}
+
+export function loadQuotaRefresh(settings: unknown): RefreshConfig | undefined {
+  if (!record(settings) || settings.quotaUsage === undefined) return undefined;
+  return parseQuotaConfig(settings.quotaUsage).refresh;
 }
 
 export function loadQuotaFooterWindows(settings: unknown): FooterWindows | undefined {
@@ -145,6 +193,7 @@ export interface ComposedQuota {
   registry: AdapterRegistry;
   aliases: Record<string, string>;
   footerWindows: FooterWindows | undefined;
+  refresh: RefreshConfig | undefined;
 }
 
 /**
@@ -175,5 +224,6 @@ export function composeQuotaRegistry(input: {
     registry,
     aliases,
     footerWindows: input.settings === undefined ? undefined : loadQuotaFooterWindows(input.settings),
+    refresh: input.settings === undefined ? undefined : loadQuotaRefresh(input.settings),
   };
 }

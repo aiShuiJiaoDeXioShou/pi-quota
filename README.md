@@ -22,6 +22,27 @@ A percentage always means **remaining**, not used. Unknown is `[?] ?`; an expire
 
 The footer shows every balance, then limits in adapter order, capped at two by default — set `quotaUsage.footerWindows` to a positive integer or `"all"` to show more — followed by `+N` for limits it did not show, for the current provider only. Shared limits are preferred over scoped ones, so a scoped limit can be counted in `+N`. `/usage` queries all configured supported providers and shows every balance, limit and Today spending entry, grouped by provider; it does not open a modal or send messages to the model. Snapshots remain frozen at capture time. Transient query failures (network, timeout, rate limit or service errors) keep the last successful values in the footer. A dim `?` appears only once that snapshot is at least five minutes old, and disappears after a successful refresh. Failures without cached data, or auth/config/schema errors, show an error instead. `/usage --all` still reports query failures.
 
+## Refresh policy
+
+By default the footer queries the current provider at most once a minute and never pauses. Tune it under `quotaUsage.refresh` (`providers` stays required, `{}` is fine):
+
+```json
+{
+  "quotaUsage": {
+    "providers": {},
+    "refresh": {
+      "intervalSeconds": 300,
+      "idleAfterMinutes": 15,
+      "providers": { "openai-codex": { "intervalSeconds": 600 } }
+    }
+  }
+}
+```
+
+- `intervalSeconds` (30–86400): minimum time between successful queries; `providers.<id>.intervalSeconds` overrides it per Pi provider ID, built-in IDs included. Error backoff scales from the same value.
+- `idleAfterMinutes` (0 = never): after this long without a session, model, prompt or turn event, background queries stop; the countdown still repaints locally. The next prompt resumes them.
+- All Pi windows share results through `~/.pi/agent/cache/pi-quota/` (one file per provider account, named by a hash; no secret is stored). A query in flight is a lease, so N windows make one upstream request per interval, and a rate limit backs off every window. `/usage` always queries fresh and updates the shared cache.
+
 ## Configure providers
 
 Add bindings in global `~/.pi/agent/settings.json` under `quotaUsage` (not project settings):

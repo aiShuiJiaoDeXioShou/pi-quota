@@ -7,6 +7,7 @@ import { QuotaController } from './query/controller.ts';
 import { createJsonClient, createPostJsonClient } from './query/http.ts';
 import { composeQuotaRegistry } from './query/settings.ts';
 import type { ProviderAuth, QuotaAdapter, QuotaState } from './query/types.ts';
+import type { SnapshotStore } from './query/store.ts';
 
 export const STATUS_EVENT = 'quota-bar:state:v2';
 const STATUS_KEY = 'quota-bar';
@@ -23,7 +24,10 @@ export interface QuotaExtensionOptions {
   footer?: boolean; // false: query + /usage + structured events only
   footerWindows?: FooterWindows; // footer limit cap; default 2, 'all' shows every limit
   intervalMs?: number;
+  providerIntervalMs?: Record<string, number>;
+  idleAfterMs?: number; // pause background queries after this long without activity; 0/undefined = never
   timeoutMs?: number;
+  store?: SnapshotStore; // share results across Pi windows; undefined = per-process only
 }
 
 export function createQuotaExtension(options: QuotaExtensionOptions = {}) {
@@ -34,6 +38,8 @@ export function createQuotaExtension(options: QuotaExtensionOptions = {}) {
     let selectedProvider: string | undefined;
     let timer: ReturnType<typeof setInterval> | undefined;
     let lastStatus: string | undefined;
+    let lastActivity = Date.now();
+    const idle = () => !!options.idleAfterMs && Date.now() - lastActivity >= options.idleAfterMs;
     // Invalidates pending commands on model/session replacement or another /usage.
     let commandGeneration = 0;
     // Tracks whether /usage has already produced a snapshot in this runtime.
@@ -71,6 +77,7 @@ export function createQuotaExtension(options: QuotaExtensionOptions = {}) {
 
     const controller = new QuotaController({
       registry, getJson, postJson, intervalMs: options.intervalMs, timeoutMs: options.timeoutMs,
+      providerIntervalMs: options.providerIntervalMs, store: options.store,
       onState(state) {
         paintFooter();
         pi.events.emit(STATUS_EVENT, state); // Structured data, no credentials or ANSI.
@@ -125,6 +132,7 @@ export function createQuotaExtension(options: QuotaExtensionOptions = {}) {
       }
       const scratch = new QuotaController({
         registry, getJson, postJson, intervalMs: options.intervalMs, timeoutMs: options.timeoutMs,
+      providerIntervalMs: options.providerIntervalMs, store: options.store,
         onState() {},
       });
       scratch.select(provider);
@@ -134,6 +142,7 @@ export function createQuotaExtension(options: QuotaExtensionOptions = {}) {
 
     const bind = (ctx: ExtensionContext, select = false, provider = ctx.model?.provider) => {
       current = ctx;
+      lastActivity = Date.now(); // Every bind comes from a session, model, turn or command event.
       if (!ctx.hasUI) return;
       if (select || provider !== selectedProvider) {
         commandGeneration++;
@@ -151,13 +160,15 @@ export function createQuotaExtension(options: QuotaExtensionOptions = {}) {
       if (ctx.hasUI) {
         timer = setInterval(() => {
           paintFooter(); // Local countdown/theme refresh, no extra HTTP request.
-          void refresh(); // Controller throttles queries and applies error backoff.
+          // Controller throttles queries and applies error backoff; an idle session stops asking.
+          if (!idle()) void refresh();
         }, 10000);
         timer.unref?.();
       }
     });
     pi.on('model_select', (event, ctx) => bind(ctx, true, event.model.provider));
     pi.on('turn_end', (_event, ctx) => bind(ctx));
+    pi.on('agent_start', (_event, ctx) => bind(ctx));
     pi.on('session_shutdown', (_event, ctx) => {
       if (timer) clearInterval(timer);
       timer = undefined;

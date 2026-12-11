@@ -4,8 +4,8 @@ export {
   composeQuotaRegistry,
   loadQuotaAdaptersFromSettings,
   loadQuotaAliasesFromSettings,
-  loadQuotaFooterWindows,
+  loadQuotaFooterWindows, loadQuotaRefresh,
   parseQuotaConfig,
   QuotaConfigError,
 } from './query/settings.ts';
-export type { ComposedQuota, FooterWindows, ProviderQuotaConfig, QuotaConfig } from './query/settings.ts';
+export type { ComposedQuota, FooterWindows, ProviderQuotaConfig, QuotaConfig, RefreshConfig } from './query/settings.ts';
